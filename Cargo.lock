@@ -4376,6 +4376,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "soundcraft-android"
+version = "0.20.1"
+dependencies = [
+ "eframe",
+ "log",
+ "soundcraft-engine",
+ "soundcraft-playback",
+ "soundcraft-ui-egui",
+ "winit",
+]
+
+[[package]]
 name = "soundcraft-au-host"
 version = "0.20.1"
 dependencies = [
