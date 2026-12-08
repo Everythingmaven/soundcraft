@@ -14,10 +14,27 @@ case "$app" in
 esac
 
 package="com.everythingmaven.$app"
-adb -s "$serial" shell getprop ro.build.version.release
-adb -s "$serial" shell getprop ro.product.model
-adb -s "$serial" install -r "$apk"
-start=$(adb -s "$serial" shell am start -W -n "$package/android.app.NativeActivity")
+component="$package/com.everythingmaven.artcraft.FilesActivity"
+device=(adb -s "$serial")
+"${device[@]}" shell getprop ro.build.version.release
+"${device[@]}" shell getprop ro.product.model
+"${device[@]}" install -r "$apk"
+start=$("${device[@]}" shell am start -W -n "$component")
 printf '%s\n' "$start"
 grep -Eq '^Status: ok[[:space:]]*$' <<< "$start"
-adb -s "$serial" shell pidof "$package"
+
+# am can report OK before NativeActivity creates its surface. Check that the same process
+# survives startup and that Android still reports the editor as resumed.
+pid=$("${device[@]}" shell pidof -s "$package" || :)
+sleep 5
+if [[ -z "$pid" || $("${device[@]}" shell pidof -s "$package" || :) != "$pid" ]]; then
+    echo "$app exited or restarted during startup" >&2
+    "${device[@]}" logcat -b crash -d -t 80 >&2 || :
+    exit 1
+fi
+activities=$("${device[@]}" shell dumpsys activity activities)
+if ! awk -v component="$component" '/mResumedActivity|topResumedActivity/ && index($0, component) { found = 1 } END { exit !found }' <<< "$activities"; then
+    echo "$app is running but its activity is not resumed" >&2
+    exit 1
+fi
+printf '%s remained resumed after startup (PID %s)\n' "$app" "$pid"

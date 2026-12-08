@@ -28,11 +28,16 @@ pub fn session_bundle(session: &Session) -> Result<(Vec<u8>, Session)> {
 
 /// [`session_bundle`], refused when it would hold more than `limits` allows.
 fn session_bundle_within(session: &Session, limits: BundleLimits) -> Result<(Vec<u8>, Session)> {
+    let (output, saved) = write_bundle_within(std::io::Cursor::new(Vec::new()), session, limits)?;
+    Ok((output.into_inner(), saved))
+}
+
+fn write_bundle_within<W: std::io::Write + std::io::Seek>(output: W, session: &Session, limits: BundleLimits) -> Result<(W, Session)> {
     use std::io::Write as _;
     let zerr = |err: zip::result::ZipError| EngineError::Io(format!("bundle: {err}"));
     let ioerr = |err: std::io::Error| EngineError::Io(format!("bundle: {err}"));
     let mut s = session.clone();
-    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let mut w = zip::ZipWriter::new(output);
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored).large_file(true);
     let mut taken = std::collections::HashSet::new();
     let (mut entries, mut total) = (0usize, 0u64);
@@ -74,8 +79,19 @@ fn session_bundle_within(session: &Session, limits: BundleLimits) -> Result<(Vec
     fits(text.len())?;
     w.start_file(format!("{}.{}", sanitize_name(&s.name), soundcraft_model::SESSION_EXTENSION), opts).map_err(zerr)?;
     w.write_all(text.as_bytes()).map_err(ioerr)?;
-    let bytes = w.finish().map_err(zerr)?.into_inner();
-    Ok((bytes, s))
+    Ok((w.finish().map_err(zerr)?, s))
+}
+
+/// Write a new Android recovery bundle without buffering the whole archive in memory.
+#[cfg(target_os = "android")]
+pub fn write_session_bundle_file(session: &Session, path: &Path) -> Result<()> {
+    let error = |err: std::io::Error| EngineError::Io(format!("{}: {err}", path.display()));
+    let file = std::fs::OpenOptions::new().create_new(true).write(true).open(path).map_err(error)?;
+    let result = write_bundle_within(file, session, BUNDLE_LIMITS).and_then(|(file, _)| file.sync_all().map_err(error));
+    if result.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    result
 }
 
 /// Save as a bundle named after `path`'s file name, delivered through the host ([`write_file`]).
@@ -93,6 +109,25 @@ pub(super) fn save_session_bundle(e: &mut Engine, path: &str) -> Result<usize> {
     e.path = Some(file);
     e.mark_clean();
     Ok(written)
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn open_bundle_file(e: &mut Engine, path: &Path) -> Result<Vec<String>> {
+    use std::io::Read as _;
+    let error = |err: std::io::Error| EngineError::Io(format!("{}: {err}", path.display()));
+    let file = std::fs::File::open(path).map_err(error)?;
+    let meta = file.metadata().map_err(error)?;
+    // ZIP container metadata adds to the uncompressed entry budget.
+    let cap = BUNDLE_LIMITS.bytes + 16 * 1024 * 1024;
+    if !meta.is_file() || meta.len() > cap {
+        return Err(EngineError::Io("The session bundle is too large or is not a regular file".into()));
+    }
+    let mut bytes = Vec::new();
+    file.take(cap + 1).read_to_end(&mut bytes).map_err(error)?;
+    if bytes.len() as u64 > cap {
+        return Err(EngineError::Io("The session bundle is too large".into()));
+    }
+    open_session_bytes(e, &path.to_string_lossy(), &bytes)
 }
 
 /// Open a session from bytes (the browser has no paths): a bundle ([`session_bundle`]) or a bare

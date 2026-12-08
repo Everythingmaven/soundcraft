@@ -22,6 +22,6 @@ for app in soundcraft effectcraft lightcraft photocraft filmcraft vectorcraft; d
     grep -Fq "package: name='com.everythingmaven.$app'" "$stage/badging"
     grep -Fq "minSdkVersion:'28'" "$stage/badging"
     grep -Fq "targetSdkVersion:'36'" "$stage/badging"
-    grep -Fq "launchable-activity: name='android.app.NativeActivity'" "$stage/badging"
+    grep -Fq "launchable-activity: name='com.everythingmaven.artcraft.FilesActivity'" "$stage/badging"
     printf '%s manifest and launcher resources passed\n' "$app"
 done

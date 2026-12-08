@@ -29,6 +29,12 @@ pub fn step(app: &mut SoundApp, ctx: &egui::Context) {
             return;
         }
         Ok(Some(done)) => {
+            #[cfg(target_os = "android")]
+            if let Err(error) = crate::dialogs::files_bridge::provider_save_finished(job.path()) {
+                app.ui.status = error.to_string();
+                app.bounce = None;
+                return;
+            }
             format!("Bounced {} (peak {:.1} dBFS, {:.1} LUFS)", job.path().file_name().unwrap_or_default().to_string_lossy(), done.peak_db, done.lufs)
         }
         Err(e) => e.to_string(),

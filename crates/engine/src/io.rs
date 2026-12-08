@@ -20,6 +20,8 @@ mod session;
 mod strip;
 
 use bundle::BundleLimits;
+#[cfg(target_os = "android")]
+pub use bundle::write_session_bundle_file;
 pub use bundle::{BUNDLE_EXTENSION, open_session_bytes, session_bundle};
 pub use import::{DecodedImport, add_source, decode_import, import_audio_bytes, load_sampler_bytes, relink_videos};
 pub(crate) use import::{MAX_IMPORT_SAMPLES, at_rate, place_decoded};

@@ -29,3 +29,17 @@ Eframe owns the Android render surface. Test backgrounding, surface recreation a
 ## Acceptance evidence
 
 Treat source compatibility, cross-compilation, APK packaging, device launch, editor workflow and format round-trip as distinct results. Use the Galaxy S21 for the initial hardware pass if available, and use other ARM64 devices for GPU and OS coverage. Measure startup, resident memory and representative editing or media workloads. Measure SoundCraft latency on named hardware routes with a loopback setup. Capture the real device and project conditions for each result.
+
+## Android document selection
+
+The shared `FilesActivity` subclasses Android's NativeActivity and handles system document-picker callbacks. Each Rust host publishes a request in its private files directory. An Android file observer wakes the activity, which launches `ACTION_OPEN_DOCUMENT` while resumed. Android grants access only to the returned documents.
+
+The activity copies provider streams off the UI thread into separate import directories, then atomically publishes their paths to the waiting Rust dialog. The Rust host validates that the paths belong to that request and match the command's supported types. Existing Rust commands handle reading, editing and serialization. The open operation does not write back to the original provider document.
+
+
+For projects with external assets, the same bridge can launch `ACTION_OPEN_DOCUMENT_TREE`. It copies the provider's hierarchy to a dedicated private directory, then publishes file paths only after the entire copy succeeds. The Rust picker matches the open command's extensions and lets the user choose the project. Relative asset paths keep their original directory layout.
+
+
+Completed Save As files are staged in the private workspace under Android Exports. The activity associates the recovery filename with the returned URI only when the provider grants persistent write access. The editor rewrites its private file first on each Save, then the activity sends the completed bytes to the remembered URI. The Files copy command never reuses this association.
+
+Batch exports publish their staged folder after the existing exporter reports completion. The activity creates a new directory in the chosen provider tree and retains the private output for retries. Providers can expose partial output if interrupted during a write.

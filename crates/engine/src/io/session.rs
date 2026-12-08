@@ -38,6 +38,10 @@ pub fn save_session_copy(e: &Engine, path: &str) -> Result<usize> {
 /// Open a `.scraft` session and decode its audio files (missing files are reported, not fatal).
 pub fn open_session(e: &mut Engine, path: impl AsRef<Path>) -> Result<Vec<String>> {
     let path = path.as_ref();
+    #[cfg(target_os = "android")]
+    if path.extension().and_then(OsStr::to_str).is_some_and(|ext| ext.eq_ignore_ascii_case(super::BUNDLE_EXTENSION)) {
+        return super::bundle::open_bundle_file(e, path);
+    }
     open_session_linked(e, path, path)
 }
 

@@ -6,6 +6,7 @@ if (( $# != 2 )); then
     exit 2
 fi
 
+scripts=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$1" && pwd)
 app=$(basename "$repo")
 case "$app" in
@@ -21,7 +22,8 @@ esac
 : "${ARTCRAFT_KEYSTORE_PASSWORD_FILE:?Set ARTCRAFT_KEYSTORE_PASSWORD_FILE to the keystore password file}"
 
 out=$(mkdir -p "$2" && cd "$2" && pwd)
-stage=$(mktemp -d)
+# Stage on the destination filesystem so publishing uses an atomic rename.
+stage=$(mktemp -d "$out/.artcraft-$app.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/res/drawable" "$stage/lib/arm64-v8a" "$stage/assets/licenses"
 
@@ -70,9 +72,18 @@ cp "assets/app-icon/hicolor/128x128/apps/ai.storyteller.$app.png" "$stage/res/dr
 "$ANDROID_BUILD_TOOLS/aapt2" link -I "$ANDROID_PLATFORM_JAR" \
     -A "$stage/assets" --manifest "apps/$app-android/AndroidManifest.xml" --version-code 1 \
     --version-name 0.1.0 -o "$stage/unsigned.apk" "$stage/resources.zip"
+mkdir -p "$stage/classes" "$stage/dex"
+if [[ -n "${ARTCRAFT_ECJ_JAR:-}" ]]; then
+    java -jar "$ARTCRAFT_ECJ_JAR" -8 -classpath "$ANDROID_PLATFORM_JAR" -d "$stage/classes" "$scripts/java/FilesActivity.java"
+else
+    javac --release 8 -classpath "$ANDROID_PLATFORM_JAR" -d "$stage/classes" "$scripts/java/FilesActivity.java"
+fi
+"$ANDROID_BUILD_TOOLS/d8" --min-api 28 --lib "$ANDROID_PLATFORM_JAR" --output "$stage/dex" \
+    "$stage"/classes/com/everythingmaven/artcraft/*.class
+mv "$stage/dex/classes.dex" "$stage/classes.dex"
 (
     cd "$stage"
-    zip -q -0 unsigned.apk lib/arm64-v8a/*.so
+    zip -q -0 unsigned.apk classes.dex lib/arm64-v8a/*.so
 )
 rm "$stage"/lib/arm64-v8a/*.so
 "$ANDROID_BUILD_TOOLS/zipalign" -P 16 -f 4 "$stage/unsigned.apk" "$stage/aligned.apk"

@@ -19,7 +19,26 @@ impl eframe::App for Workstation {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.0.guarded(|app| app.ui(ui));
+        // Keep the original workspace layout and tool order on narrow windows.
+        // Dragging the scrollbar pans the workspace. Pointer drags inside it still go to the editor.
+        const WORKSPACE_WIDTH: f32 = 960.0;
+        if ui.available_width() < WORKSPACE_WIDTH {
+            ui.scope(|ui| {
+                // Reserve room under the status bar for the workspace scroll handle.
+                ui.spacing_mut().scroll.floating = false;
+                egui::ScrollArea::horizontal()
+                    .id_salt("android-workspace")
+                    .scroll_source(egui::scroll_area::ScrollSource::SCROLL_BAR)
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_width(WORKSPACE_WIDTH);
+                        self.0.guarded(|app| app.ui(ui));
+                    });
+            });
+        } else {
+            self.0.guarded(|app| app.ui(ui));
+        }
     }
 }
 
@@ -37,6 +56,11 @@ fn android_main(activity: AndroidApp) {
             let engine = Engine::default();
             let player = soundcraft_playback::Player::new(std::sync::Arc::new(engine.session().clone()));
             let mut app = SoundApp::new(engine, Some(player), Services::default());
+            if let Some(dir) = data_dir.as_deref() {
+                let projects = dir.join("Projects");
+                std::fs::create_dir_all(&projects)?;
+                app.dialogs.projects_dir = Some(projects.canonicalize()?);
+            }
             app.autosave_dir = data_dir.as_ref().map(|dir| dir.join("Autosave"));
             app.leftovers = app.autosave_dir.as_deref().map(soundcraft_engine::autosave::leftovers).unwrap_or_default();
             Ok(Box::new(Workstation(app)))

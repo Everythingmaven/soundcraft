@@ -21,18 +21,22 @@ llvm="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 "$ANDROID_BUILD_TOOLS/zipalign" -c -P 16 4 "$apk"
 "$ANDROID_BUILD_TOOLS/aapt2" dump badging "$apk" > "$stage/badging"
 for field in "package: name='com.everythingmaven.$app'" "native-code: 'arm64-v8a'" \
-    "minSdkVersion:'28'" "targetSdkVersion:'36'" "launchable-activity: name='android.app.NativeActivity'"; do
+    "minSdkVersion:'28'" "targetSdkVersion:'36'" "launchable-activity: name='com.everythingmaven.artcraft.FilesActivity'"; do
     grep -F "$field" "$stage/badging"
 done
-unzip -p "$apk" "lib/arm64-v8a/lib${app}_android.so" > "$stage/editor.so"
-"$llvm/llvm-readelf" -h -lW "$stage/editor.so" > "$stage/elf"
+unzip -p "$apk" classes.dex > "$stage/classes.dex"
+"$ANDROID_BUILD_TOOLS/dexdump" "$stage/classes.dex" > "$stage/dex"
+grep -E "Class descriptor[[:space:]]*:[[:space:]]*'Lcom/everythingmaven/artcraft/FilesActivity;'" "$stage/dex"
+library="lib/arm64-v8a/lib${app}_android.so"
+# Stream the uncompressed library to LLVM to avoid staging a second copy of large editors.
+unzip -p "$apk" "$library" | "$llvm/llvm-readelf" -h -lW - > "$stage/elf"
 grep -E 'Machine:[[:space:]]+AArch64' "$stage/elf"
 awk '$1 == "LOAD" {
     print
     if ($NF !~ /^0x(4000|8000|[1-9a-f][0-9a-f]{4,})$/) invalid = 1
     count++
 } END { exit (!count || invalid) }' "$stage/elf"
-"$llvm/llvm-nm" -D --defined-only "$stage/editor.so" > "$stage/exports"
+unzip -p "$apk" "$library" | "$llvm/llvm-nm" -D --defined-only - > "$stage/exports"
 for symbol in android_main ANativeActivity_onCreate; do
     awk -v symbol="$symbol" '$NF == symbol { print; found = 1 } END { exit !found }' "$stage/exports"
 done

@@ -13,6 +13,9 @@ use std::sync::Arc;
 
 mod audiosuite;
 mod files;
+#[cfg(target_os = "android")]
+pub(crate) mod files_bridge;
+mod project_files;
 mod strip_silence;
 
 #[cfg(test)]
@@ -72,6 +75,13 @@ pub enum LoopBy {
 #[derive(Default)]
 pub struct Dialogs {
     pub open: Option<Dialog>,
+    /// Initial location for file commands on hosts without system file dialogs.
+    pub projects_dir: Option<std::path::PathBuf>,
+    project_files: Option<Result<Vec<String>, String>>,
+    #[cfg(target_os = "android")]
+    android_open: Option<files_bridge::FilesOpen>,
+    #[cfg(target_os = "android")]
+    pub(crate) android_bundle: Option<std::path::PathBuf>,
     /// Runs once the session has been saved from `SaveChanges`.
     after_save: Option<(String, Value)>,
     /// A session the browser read while the open one had changes, waiting for `SaveChanges`.
@@ -155,6 +165,10 @@ impl Dialogs {
     /// Opens `d` in place of any open dialog. Its first frame clears the keyboard focus and ignores Enter, as for a
     /// dialog opened when none was open.
     pub(crate) fn set(&mut self, d: Dialog) {
+        #[cfg(target_os = "android")]
+        {
+            self.android_open = None;
+        }
         self.open = Some(d);
         self.shown = false;
     }
@@ -172,8 +186,12 @@ impl Dialogs {
     /// Open the dialog for a command; false when the command has no dialog.
     pub fn open_for_command(&mut self, e: &Engine, id: &str) -> bool {
         self.after_save = None;
-        let home = default_dir();
-        let name = e.session().name.clone();
+        let home = self.projects_dir.as_deref().map_or_else(default_dir, |path| path.to_string_lossy().into_owned());
+        let name = if self.projects_dir.is_some() { e.session().name.replace(['/', '\\'], "_") } else { e.session().name.clone() };
+        #[cfg(target_os = "android")]
+        if id == "session.save" && self.android_bundle.is_some() {
+            return false;
+        }
         let d = match id {
             "clip.clear" => {
                 let ed = &e.session().edit;
@@ -324,11 +342,77 @@ fn bounce_file_row(app: &mut SoundApp, ui: &mut egui::Ui, path: &mut String, for
                 Err(e) => app.ui.status = e.to_string(),
             }
         }
+        #[cfg(target_os = "android")]
+        if let Some(root) = app.dialogs.projects_dir.as_deref()
+            && ui.button("Bounce to Android Files…").clicked()
+        {
+            let output = bounce_path(path, *format);
+            let result = output
+                .file_name()
+                .and_then(std::ffi::OsStr::to_str)
+                .ok_or_else(|| std::io::Error::other("Enter an audio filename"))
+                .and_then(|name| files_bridge::provider_save_path(root, name));
+            match result {
+                Ok(output) => *path = output.to_string_lossy().into_owned(),
+                Err(error) => app.ui.status = error.to_string(),
+            }
+        }
     });
 }
 
 /// The path prompt's form; the command to run once it is confirmed.
 fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut String, key: &str, enter: bool) -> Option<(String, Value)> {
+    #[cfg(target_os = "android")]
+    if let (Some(root), Some(extensions)) = (&app.dialogs.projects_dir, files::project_extensions(cmd)) {
+        if let Some(pending) = app.dialogs.android_open.as_ref() {
+            let tree = pending.is_tree();
+            match pending.poll() {
+                None => ui.ctx().request_repaint_after(std::time::Duration::from_millis(150)),
+                Some(result) => {
+                    app.dialogs.android_open = None;
+                    match result {
+                        Ok(paths) if tree => {
+                            if !paths.is_empty() {
+                                app.dialogs.project_files = Some(Ok(paths));
+                            }
+                        }
+                        Ok(paths) if cmd == "file.import_audio" && paths.len() > 1 => return Some((cmd.to_owned(), json!({"paths": paths}))),
+                        Ok(paths) => {
+                            if let Some(picked) = paths.into_iter().next() {
+                                *path = picked;
+                            }
+                        }
+                        Err(error) => app.ui.status = error.to_string(),
+                    }
+                }
+            }
+        } else {
+            let open = ui.button("Browse Android Files…").clicked();
+            let tree = ui.button("Import Android folder…").clicked();
+            if open || tree {
+                let extensions = extensions.iter().map(ToString::to_string).collect();
+                let pending = if tree {
+                    files_bridge::FilesOpen::start_tree(root, extensions)
+                } else {
+                    files_bridge::FilesOpen::start(root, cmd == "file.import_audio", extensions)
+                };
+                match pending {
+                    Ok(pending) => {
+                        app.dialogs.android_open = Some(pending);
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
+                    }
+                    Err(error) => app.ui.status = error.to_string(),
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "android")]
+    if let Some(root) = app.dialogs.projects_dir.as_deref() {
+        files_bridge::copy_tool(ui, root);
+    }
+    if let (Some(root), Some(files)) = (&app.dialogs.projects_dir, &app.dialogs.project_files) {
+        files::show_project_files(ui, root, files, path);
+    }
     crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(path).desired_width(420.0)), "Path");
     let mut picked = None;
     // Import Audio picks several files at once; every other open dialog takes one.
@@ -376,6 +460,26 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         Some(Ok(text)) => *path = text.to_owned(),
         Some(Err(e)) => app.ui.status = e.to_string(),
         None => {}
+    }
+    #[cfg(target_os = "android")]
+    if matches!(cmd, "session.save_as" | "session.save_copy")
+        && let Some(root) = app.dialogs.projects_dir.clone()
+        && ui.button("Save session bundle to Android Files…").clicked()
+    {
+        let result = (|| -> Result<(), String> {
+            let name = std::path::Path::new(path.as_str()).file_name().ok_or("Enter a session filename")?;
+            let name = std::path::Path::new(name).with_extension(soundcraft_engine::io::BUNDLE_EXTENSION);
+            let name = name.to_str().ok_or("The session filename is not valid Unicode")?;
+            let output = files_bridge::provider_save_path(&root, name).map_err(|error| error.to_string())?;
+            app.capture_plugin_states();
+            soundcraft_engine::io::write_session_bundle_file(app.engine.session(), &output).map_err(|error| error.to_string())?;
+            if cmd == "session.save_as" {
+                app.dialogs.android_bundle = Some(output.clone());
+                app.engine.mark_clean();
+            }
+            files_bridge::provider_save_finished(&output).map_err(|error| error.to_string())
+        })();
+        app.ui.status = result.map_or_else(|error| error, |()| "Session bundle saved locally. Choose a destination in Android Files.".into());
     }
     let file = soundcraft_engine::io::session_file(path);
     let replaces = soundcraft_engine::io::replaces(&app.engine, cmd, &file);
@@ -462,6 +566,20 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     let first_frame = !std::mem::replace(&mut app.dialogs.shown, true);
     if first_frame {
         ctx.memory_mut(|m| m.stop_text_input());
+        app.dialogs.project_files = match (&app.dialogs.projects_dir, &d) {
+            (Some(root), Dialog::PathPrompt { cmd, .. }) => files::project_extensions(cmd).map(|exts| {
+                let paths = project_files::project_files(root, exts)?;
+                #[cfg(target_os = "android")]
+                let paths = {
+                    let mut paths = paths;
+                    let allowed: Vec<String> = exts.iter().map(ToString::to_string).collect();
+                    paths.extend(files_bridge::recovery_files(root).into_iter().filter(|name| files_bridge::matches_extension(name, &allowed)));
+                    paths
+                };
+                Ok(paths)
+            }),
+            _ => None,
+        };
     }
     let mut keep = true;
     let mut action: Option<(String, Value)> = None;

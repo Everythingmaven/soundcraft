@@ -151,3 +151,39 @@ pub(super) fn default_dir() -> String {
         String::new()
     }
 }
+
+pub(super) fn project_extensions(command: &str) -> Option<&'static [&'static str]> {
+    match command {
+        "session.open" => Some(&["scraft", soundcraft_engine::io::BUNDLE_EXTENSION]),
+        "file.import_audio" => Some(craft_audio::DECODE_EXTENSIONS),
+        "file.import_midi" => Some(&["mid", "midi", "smf"]),
+        "file.import_clip_groups" => Some(&["scgrp"]),
+        _ => None,
+    }
+}
+
+pub(super) fn show_project_files(ui: &mut egui::Ui, root: &std::path::Path, files: &Result<Vec<String>, String>, path: &mut String) {
+    let files = match files {
+        Ok(files) if files.is_empty() => {
+            ui.label("SoundCraft Projects has no matching files.");
+            return;
+        }
+        Ok(files) => files,
+        Err(error) => {
+            ui.label(error);
+            return;
+        }
+    };
+    ui.label("SoundCraft Projects");
+    egui::ScrollArea::vertical().max_height(120.0).show_rows(ui, ui.spacing().interact_size.y, files.len(), |ui, rows| {
+        for name in files.get(rows).unwrap_or_default() {
+            let candidate = root.join(name);
+            let label = std::path::Path::new(name).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(name);
+            if let Some(candidate) = candidate.to_str()
+                && ui.add(egui::Button::selectable(path.as_str() == candidate, label).truncate()).on_hover_text(name).clicked()
+            {
+                *path = candidate.to_owned();
+            }
+        }
+    });
+}
